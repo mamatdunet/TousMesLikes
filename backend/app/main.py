@@ -11,10 +11,13 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import json
+import zipfile
 
 from .database import init_db, get_db
 from .media import MEDIA_PATH, find_media, media_names
 from .parsers import PARSERS
+from .archive_import import find_importable_files
+from . import import_watch
 from .enricher import (
     enrich_reddit_items, enrich_twitter_items, enrich_instagram_items,
     enrich_facebook_items, enrich_linkedin_items,
@@ -117,6 +120,7 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("[ollama] Ollama not detected — using default embeddings. Install Ollama for better search & chat.")
         init_vector_store(use_ollama=False)
+    import_watch.start(_import_sources)
     yield
 
 
@@ -277,11 +281,25 @@ async def upload_file(
     logger.info(f"[upload] Parsed {len(items)} items from {platform}")
 
     conn = get_db()
+    inserted_ids, _ = _insert_new_items(conn, items)
+    db_items = _fetch_items(conn, inserted_ids)
+    conn.close()
+
+    # Index in background thread — don't block the HTTP response
+    thread = threading.Thread(target=_background_index, args=(db_items, platform), daemon=True)
+    thread.start()
+    logger.info(f"[upload] Background indexing started for {len(db_items)} items")
+
+    return {"imported": len(inserted_ids), "platform": platform, "indexing": True}
+
+
+def _insert_new_items(conn, items: list[dict]) -> tuple[list[int], int]:
+    """Insert the items not already in the DB (same raw_json). Returns (new ids, skipped count)."""
     inserted_ids = []
     skipped = 0
 
     # Build set of existing raw_json hashes for fast dedup (batch check)
-    platform_name = items[0]["platform"] if items else platform
+    platform_name = items[0]["platform"]
     existing_hashes = set()
     rows = conn.execute(
         "SELECT raw_json FROM items WHERE platform = ?", (platform_name,)
@@ -310,21 +328,77 @@ async def upload_file(
     if skipped:
         logger.info(f"[upload] Skipped {skipped} duplicates")
     logger.info(f"[upload] Inserted {len(inserted_ids)} new items into DB")
+    return inserted_ids, skipped
 
-    # Fetch inserted items for vector indexing
+
+def _fetch_items(conn, ids: list[int]) -> list[dict]:
+    """Fetch items by id, for vector indexing."""
     db_items = []
-    for id_ in inserted_ids:
+    for id_ in ids:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (id_,)).fetchone()
         if row:
             db_items.append(dict(row))
+    return db_items
+
+
+@app.post("/api/upload-archive")
+def upload_archive(file: UploadFile = File(...)):
+    """Import every known file of a full export archive (.zip) at once."""
+    logger.info(f"[upload] Receiving archive '{file.filename}'")
+    try:
+        zf = zipfile.ZipFile(file.file)
+    except zipfile.BadZipFile:
+        raise HTTPException(422, "Ce fichier n'est pas une archive .zip valide")
+
+    with zf:
+        inserted_ids, files = _import_sources(find_importable_files(zf, file.filename or ""))
+
+    if not files:
+        raise HTTPException(422, "Aucun fichier reconnu dans cette archive")
+
+    return {"imported": len(inserted_ids), "files": files, "indexing": True}
+
+
+def _import_sources(sources) -> tuple[list[int], list[dict]]:
+    """Parse and insert (path, parser_id, text) sources, then index the new items.
+
+    Returns (new item ids, one result per file).
+    """
+    conn = get_db()
+    files = []
+    inserted_ids = []
+    for path, parser_id, text in sources:
+        try:
+            items = PARSERS[parser_id](text)
+        except Exception as e:
+            logger.error(f"[upload] Parse error in {path}: {e}")
+            files.append({"path": path, "parser": parser_id, "error": str(e)})
+            continue
+        if path.lower().endswith("saved_posts.csv"):
+            for item in items:
+                item["type"] = "saved"
+        new_ids, skipped = _insert_new_items(conn, items) if items else ([], 0)
+        inserted_ids += new_ids
+        files.append({"path": path, "parser": parser_id, "imported": len(new_ids), "skipped": skipped})
+    db_items = _fetch_items(conn, inserted_ids)
     conn.close()
 
-    # Index in background thread — don't block the HTTP response
-    thread = threading.Thread(target=_background_index, args=(db_items, platform), daemon=True)
-    thread.start()
-    logger.info(f"[upload] Background indexing started for {len(db_items)} items")
+    if db_items:
+        thread = threading.Thread(target=_background_index, args=(db_items, "archive"), daemon=True)
+        thread.start()
+    logger.info(f"[upload] {len(inserted_ids)} new items from {len(files)} files")
+    return inserted_ids, files
 
-    return {"imported": len(inserted_ids), "platform": platform, "indexing": True}
+
+@app.get("/api/watch-status")
+def watch_status():
+    return import_watch.get_status()
+
+
+@app.post("/api/watch-scan")
+def watch_scan():
+    """Check the watched folder for new exports now."""
+    return import_watch.scan(_import_sources)
 
 
 # ── Indexing status ───────────────────────────────────────────────────────────

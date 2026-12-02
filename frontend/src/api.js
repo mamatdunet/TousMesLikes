@@ -12,6 +12,27 @@ export async function uploadFile(file, platform) {
   return res.json();
 }
 
+export async function uploadArchive(file) {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${BASE}/upload-archive`, { method: 'POST', body: form });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || 'Upload failed');
+  }
+  return res.json();
+}
+
+export async function getWatchStatus() {
+  const res = await fetch(`${BASE}/watch-status`);
+  return res.json();
+}
+
+export async function scanWatchFolder() {
+  const res = await fetch(`${BASE}/watch-scan`, { method: 'POST' });
+  return res.json();
+}
+
 export async function getItems({ platform, category, month, sort, page = 1, perPage = 50 } = {}) {
   const params = new URLSearchParams({ page, per_page: perPage });
   if (platform) params.set('platform', platform);

@@ -103,7 +103,17 @@ La base SQLite et ChromaDB restent dans `backend/data/` : SQLite ne fonctionne p
 Dans l'onglet **Importer** :
 
 1. Récupère tes exports de données (guides en jeu dans l'UI)
-2. Upload le fichier correspondant au type sélectionné
+2. Dépose l'archive `.zip` entière dans **Importer une archive complète** : l'app y trouve les bons fichiers et ignore ce qui est déjà importé. Tu peux aussi déposer un fichier à la fois en choisissant son type.
+
+### Import automatique
+
+Facebook, Instagram (Espace comptes Meta) et YouTube (Google Takeout) peuvent envoyer des exports programmés sur Google Drive. Si ce Drive est synchronisé sur ton Mac ou ton NAS, indique le dossier de réception dans `backend/.env` :
+
+```bash
+IMPORT_WATCH_PATH=/Volumes/MonPartage/Gdrive/TousMesLikes-exports
+```
+
+L'app vérifie ce dossier au démarrage puis toutes les 6 heures (ou via **Vérifier maintenant**), et importe chaque nouvel export, archive `.zip` ou fichiers déjà extraits. Les fichiers modifiés depuis moins de 10 minutes sont laissés pour la vérification suivante, le temps que la synchronisation se termine.
 
 **Fichiers supportés** :
 

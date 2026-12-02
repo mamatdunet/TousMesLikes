@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Upload as UploadIcon, CheckCircle, AlertCircle, Loader2, Info, ExternalLink, Check } from 'lucide-react';
-import { uploadFile, getImportHistory } from '../api';
+import { uploadFile, uploadArchive, getImportHistory, getWatchStatus, scanWatchFolder } from '../api';
 
 const PLATFORM_GROUPS = [
   {
@@ -187,12 +187,31 @@ export default function Upload({ onImported }) {
   const [activeTooltip, setActiveTooltip] = useState(null);
   const [importHistory, setImportHistory] = useState([]);
   const fileRef = useRef();
+  const archiveRef = useRef();
+  const [archiveStatus, setArchiveStatus] = useState(null);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [watch, setWatch] = useState(null);
 
   const loadHistory = () => {
     getImportHistory().then((data) => setImportHistory(data.imports || [])).catch(() => {});
   };
 
-  useEffect(() => { loadHistory(); }, []);
+  useEffect(() => {
+    loadHistory();
+    getWatchStatus().then(setWatch).catch(() => {});
+  }, []);
+
+  const handleWatchScan = async () => {
+    setWatch((w) => ({ ...w, running: true }));
+    try {
+      const result = await scanWatchFolder();
+      setWatch(result);
+      onImported?.(result);
+      loadHistory();
+    } catch (e) {
+      setWatch((w) => ({ ...w, running: false, error: e.message }));
+    }
+  };
 
   // Find import info for a given parser ID
   const getImportInfo = (parserId) => {
@@ -236,6 +255,25 @@ export default function Upload({ onImported }) {
     }
   };
 
+  const handleArchiveUpload = async () => {
+    const file = archiveRef.current?.files[0];
+    if (!file) return;
+
+    setArchiveLoading(true);
+    setArchiveStatus(null);
+    try {
+      const result = await uploadArchive(file);
+      setArchiveStatus({ type: 'success', result });
+      archiveRef.current.value = '';
+      onImported?.(result);
+      loadHistory();
+    } catch (e) {
+      setArchiveStatus({ type: 'error', message: e.message });
+    } finally {
+      setArchiveLoading(false);
+    }
+  };
+
   const selectedItem = PLATFORM_GROUPS.flatMap((g) => g.items).find((i) => i.id === selectedId);
 
   return (
@@ -244,6 +282,91 @@ export default function Upload({ onImported }) {
         <UploadIcon className="w-5 h-5" />
         Importer des données
       </h2>
+
+      {/* Whole export archive: the app finds the right files itself */}
+      <div className="mb-6 bg-white rounded-xl border border-indigo-200 shadow-sm p-4">
+        <p className="text-sm font-semibold text-gray-800">Importer une archive complète (.zip)</p>
+        <p className="text-xs text-gray-500 mt-1">
+          Dépose l'archive telle que tu l'as téléchargée (X, Facebook, Instagram, LinkedIn, Reddit, YouTube, ChatGPT, Claude) :
+          l'app y trouve les bons fichiers et ignore ce qui est déjà importé.
+        </p>
+        <div className="flex gap-2 mt-3 items-center">
+          <input
+            ref={archiveRef}
+            type="file"
+            accept=".zip"
+            className="flex-1 text-sm text-gray-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-sm file:bg-indigo-50 file:text-indigo-700"
+          />
+          <button
+            onClick={handleArchiveUpload}
+            disabled={archiveLoading}
+            className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {archiveLoading ? 'Import en cours…' : "Importer l'archive"}
+          </button>
+        </div>
+        {archiveStatus?.type === 'error' && (
+          <p className="mt-3 text-sm text-red-600">{archiveStatus.message}</p>
+        )}
+        {archiveStatus?.type === 'success' && (
+          <div className="mt-3 text-sm">
+            <p className="text-green-700 font-medium">
+              {archiveStatus.result.imported.toLocaleString('fr-FR')} nouveaux éléments importés
+            </p>
+            <ul className="mt-1 space-y-0.5 text-xs text-gray-500">
+              {archiveStatus.result.files.map((f) => (
+                <li key={f.path}>
+                  {f.path} : {f.error
+                    ? <span className="text-red-600">erreur ({f.error})</span>
+                    : `${f.imported} nouveaux, ${f.skipped} déjà présents`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* Watched folder: scheduled exports delivered to Drive are imported automatically */}
+      {watch && (
+        <div className="mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-4">
+          <div className="flex items-center gap-2">
+            <p className="text-sm font-semibold text-gray-800">Import automatique</p>
+            {watch.path && (
+              <button
+                onClick={handleWatchScan}
+                disabled={watch.running}
+                className="ml-auto px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                {watch.running ? 'Vérification…' : 'Vérifier maintenant'}
+              </button>
+            )}
+          </div>
+          {watch.path ? (
+            <>
+              <p className="text-xs text-gray-500 mt-1">
+                Les exports déposés dans <code className="text-gray-700">{watch.path}</code> sont importés toutes les 6 heures.
+                {watch.last_scan && ` Dernière vérification : ${new Date(watch.last_scan).toLocaleString('fr-FR')}.`}
+              </p>
+              {watch.error && <p className="mt-2 text-xs text-red-600">{watch.error}</p>}
+              {watch.files?.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-xs text-gray-500">
+                  {watch.files.map((f) => (
+                    <li key={f.path}>
+                      {f.path} : {f.error
+                        ? <span className="text-red-600">erreur ({f.error})</span>
+                        : `${f.imported} nouveaux, ${f.skipped} déjà présents`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-gray-500 mt-1">
+              Désactivé. Ajoute <code className="text-gray-700">IMPORT_WATCH_PATH=</code> suivi du dossier où arrivent tes exports dans <code className="text-gray-700">backend/.env</code>, puis redémarre l'app.
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="flex gap-6 items-start">
         {/* Left: all platform groups, always open */}
