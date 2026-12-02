@@ -20,7 +20,7 @@ Tout tourne **en local** : par défaut, tes données ne quittent jamais ta machi
 |---|---|
 | Backend | Python 3.13, FastAPI, SQLite (+ FTS5) |
 | Recherche vectorielle | ChromaDB |
-| LLM local | Ollama (Mistral, nomic-embed-text, LLaVA) |
+| LLM local | Ollama (Mistral, bge-m3, LLaVA) |
 | Frontend | React 18, Vite, Tailwind CSS, D3.js, Recharts |
 | Enrichissement | X API officielle (tweets), API publique Reddit, Apify (Facebook, Instagram, LinkedIn) |
 | Médias | ffmpeg pour le merge audio/vidéo Reddit |
@@ -54,9 +54,18 @@ npm install
 
 ```bash
 ollama pull mistral              # Chat + catégorisation (~4.4 GB)
-ollama pull nomic-embed-text     # Embeddings pour recherche sémantique (~274 MB)
+ollama pull bge-m3               # Embeddings multilingues pour recherche sémantique (~1.2 GB)
 ollama pull llava                # Analyse d'images (~4.7 GB, optionnel)
 ```
+
+Pour utiliser d'autres modèles, indique-les dans `backend/.env` :
+
+```bash
+OLLAMA_CHAT_MODEL=mistral
+OLLAMA_EMBED_MODEL=bge-m3
+```
+
+Chaque modèle d'embeddings a son propre index : au démarrage, si l'index du modèle choisi est vide, l'app indexe tous les contenus en arrière-plan (une dizaine de minutes pour ~35 000 contenus).
 
 3. Configure les clés API (voir section ci-dessous)
 
@@ -103,7 +112,17 @@ La base SQLite et ChromaDB restent dans `backend/data/` : SQLite ne fonctionne p
 Dans l'onglet **Importer** :
 
 1. Récupère tes exports de données (guides en jeu dans l'UI)
-2. Upload le fichier correspondant au type sélectionné
+2. Dépose l'archive `.zip` entière dans **Importer une archive complète** : l'app y trouve les bons fichiers et ignore ce qui est déjà importé. Tu peux aussi déposer un fichier à la fois en choisissant son type.
+
+### Import automatique
+
+Facebook, Instagram (Espace comptes Meta) et YouTube (Google Takeout) peuvent envoyer des exports programmés sur Google Drive. Si ce Drive est synchronisé sur ton Mac ou ton NAS, indique le dossier de réception dans `backend/.env` :
+
+```bash
+IMPORT_WATCH_PATH=/Volumes/MonPartage/Gdrive/TousMesLikes-exports
+```
+
+L'app vérifie ce dossier au démarrage puis toutes les 6 heures (ou via **Vérifier maintenant**), et importe chaque nouvel export, archive `.zip` ou fichiers déjà extraits. Les fichiers modifiés depuis moins de 10 minutes sont laissés pour la vérification suivante, le temps que la synchronisation se termine.
 
 **Fichiers supportés** :
 
@@ -135,7 +154,7 @@ Liste complète avec filtres combinables :
 
 ### Recherche
 - **Texte** (FTS SQLite) — rapide, exacte, idéale pour mots-clés précis
-- **IA / Sémantique** (embeddings Ollama) — pour requêtes conceptuelles ("projet sur le tricot", "article sur l'urbanisme")
+- **IA** — pose une question en langage naturel ("une proche est au Japon, que lui conseiller d'aller voir d'après mes likes ?") : le modèle en tire le sujet et des mots-clés, combine recherche texte et sémantique, puis répond en citant les contenus trouvés. Compte 15 à 20 s ; un like au hasard s'affiche en attendant.
 
 ### Chat IA
 Interface RAG : pose une question, Mistral répond en citant les posts les plus pertinents de ta base.

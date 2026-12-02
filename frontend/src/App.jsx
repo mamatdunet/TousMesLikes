@@ -4,6 +4,7 @@ import SearchBar from './components/SearchBar';
 import Dashboard from './components/Dashboard';
 import ItemList from './components/ItemList';
 import AiAnswer from './components/AiAnswer';
+import AiThinking from './components/AiThinking';
 import IndexingBanner from './components/IndexingBanner';
 import ChatPanel from './components/ChatPanel';
 import OllamaStatus from './components/OllamaStatus';
@@ -27,6 +28,7 @@ function App() {
   const [availableMonths, setAvailableMonths] = useState([]);
   const [loading, setLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState(null);
+  const [aiPending, setAiPending] = useState(false);
   const [allTopics, setAllTopics] = useState([]);
   const [topicSearch, setTopicSearch] = useState('');
   const [showTopicDropdown, setShowTopicDropdown] = useState(false);
@@ -121,21 +123,30 @@ function App() {
     setHasMore(false);
     setTab('browse');
     setLoading(true);
+    setAiPending(true);
     try {
       // Use RAG chat endpoint — combines FTS + semantic + LLM
       const [chatData, ftsData] = await Promise.all([
         ragChat(q).catch(() => null),
-        searchItems(q, { platform }),
+        searchItems(q, { platform }).catch(() => ({ items: [], total: 0 })),
       ]);
       if (chatData?.answer) {
         setAiAnswer({ text: chatData.answer, sources: chatData.sources || [] });
       }
-      setItems(ftsData.items);
-      setTotal(ftsData.total);
+      // A keyword search on the whole question mostly matches its filler
+      // words, so show the items the AI retrieved when there are any.
+      if (chatData?.sources?.length) {
+        setItems(chatData.sources);
+        setTotal(chatData.sources.length);
+      } else {
+        setItems(ftsData.items);
+        setTotal(ftsData.total);
+      }
     } catch (e) {
       console.error('AI search failed:', e);
     } finally {
       setLoading(false);
+      setAiPending(false);
     }
   };
 
@@ -534,7 +545,9 @@ function App() {
             {/* AI Answer banner */}
             {aiAnswer && <AiAnswer answer={aiAnswer} onClose={() => setAiAnswer(null)} />}
 
-            {loading ? (
+            {aiPending ? (
+              <AiThinking />
+            ) : loading ? (
               <div className="text-center py-12 text-gray-400">Chargement...</div>
             ) : (
               <>

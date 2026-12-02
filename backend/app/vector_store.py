@@ -1,6 +1,7 @@
 """ChromaDB vector store with optional Ollama embeddings."""
 
 import logging
+import re
 import chromadb
 from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 from pathlib import Path
@@ -11,6 +12,7 @@ CHROMA_PATH = Path(__file__).parent.parent / "data" / "chroma"
 
 _use_ollama = False
 _ollama_ef = None
+_collection_name = "items"
 
 
 class OllamaEmbeddingFunction:
@@ -26,22 +28,45 @@ class OllamaEmbeddingFunction:
 
 def init_vector_store(use_ollama: bool = False, embed_model: str = "nomic-embed-text"):
     """Initialize the vector store, optionally with Ollama embeddings."""
-    global _use_ollama, _ollama_ef
+    global _use_ollama, _ollama_ef, _collection_name
     _use_ollama = use_ollama
     if use_ollama:
         _ollama_ef = OllamaEmbeddingFunction(model=embed_model)
-        logger.info(f"[vector] Using Ollama embeddings ({embed_model})")
+        _collection_name = _collection_name_for(embed_model)
+        logger.info(f"[vector] Using Ollama embeddings ({embed_model}) in '{_collection_name}'")
     else:
         _ollama_ef = None
+        _collection_name = "items"
         logger.info("[vector] Using default ChromaDB embeddings")
 
 
-def get_collection():
+def _collection_name_for(embed_model: str) -> str:
+    """One collection per embedding model: vectors from different models
+    can't be compared, so switching models starts a fresh index."""
+    if embed_model.split(":")[0] == "nomic-embed-text":
+        return "items_ollama"  # name used before models were configurable
+    slug = re.sub(r"[^a-zA-Z0-9_-]", "-", embed_model.split(":")[0])
+    return f"items_{slug}"[:63]
+
+
+def _client():
     CHROMA_PATH.mkdir(parents=True, exist_ok=True)
-    client = chromadb.PersistentClient(path=str(CHROMA_PATH))
+    return chromadb.PersistentClient(path=str(CHROMA_PATH))
+
+
+def clear_vector_store():
+    """Drop every collection, whatever model built it."""
+    client = _client()
+    for collection in client.list_collections():
+        name = collection if isinstance(collection, str) else collection.name
+        client.delete_collection(name)
+
+
+def get_collection():
+    client = _client()
 
     kwargs = {
-        "name": "items_ollama" if _use_ollama else "items",
+        "name": _collection_name,
         "metadata": {"hnsw:space": "cosine"},
     }
     if _ollama_ef:
@@ -51,6 +76,25 @@ def get_collection():
     return collection
 
 
+MIN_INDEXABLE_LETTERS = 30
+
+
+def item_document(item: dict) -> str:
+    """Text embedded for an item; many items repeat their title as content."""
+    title = (item.get("title") or "").strip()
+    content = (item.get("content") or "").strip()
+    if not content or content == title:
+        return title
+    return f"{title} {content}".strip()
+
+
+def is_indexable(document: str) -> bool:
+    """Short texts (bare reactions, "[removed]" posts, "ahahah") carry no
+    meaning but sit close to every short query, so they stay out of the
+    semantic index. Keyword search still finds them."""
+    return sum(c.isalpha() for c in document) >= MIN_INDEXABLE_LETTERS
+
+
 def add_items_to_vector_store(items: list[dict]):
     """Add items to ChromaDB."""
     collection = get_collection()
@@ -58,20 +102,18 @@ def add_items_to_vector_store(items: list[dict]):
         return
 
     ids = [str(item["id"]) for item in items]
-    documents = [
-        f"{item.get('title', '')} {item.get('content', '')}".strip()
-        for item in items
-    ]
+    documents = [item_document(item) for item in items]
     metadatas = [
         {"platform": item.get("platform", ""), "type": item.get("type", "")}
         for item in items
     ]
 
-    # Filter out empty documents
+    # Skip near-empty documents (bare reactions like "J'aime", "Haha", "<3"):
+    # they carry no meaning and crowd the top of every short query.
     filtered = [
         (id_, doc, meta)
         for id_, doc, meta in zip(ids, documents, metadatas)
-        if doc
+        if is_indexable(doc)
     ]
     if not filtered:
         return

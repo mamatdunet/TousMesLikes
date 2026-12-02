@@ -13,7 +13,7 @@ def parse_chatgpt(file_content: str) -> list[dict]:
     conversations = data if isinstance(data, list) else [data]
 
     for convo in conversations:
-        title = convo.get("title", "Untitled conversation")
+        title = convo.get("title") or "Untitled conversation"
         create_time = convo.get("create_time")
 
         # Extract all message contents from the conversation

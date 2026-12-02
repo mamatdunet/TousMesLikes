@@ -4,3 +4,22 @@ body {
   margin: 0;
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
+
+/* AI search waiting state */
+@keyframes ai-thinking-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.ai-thinking-bar {
+  animation: ai-thinking-slide 1.6s ease-in-out infinite;
+}
+@keyframes ai-thinking-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.ai-thinking-fade {
+  animation: ai-thinking-fade-in 0.4s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-thinking-bar, .ai-thinking-fade { animation: none; }
+}

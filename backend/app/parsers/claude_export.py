@@ -13,7 +13,7 @@ def parse_claude(file_content: str) -> list[dict]:
     conversations = data if isinstance(data, list) else [data]
 
     for convo in conversations:
-        title = convo.get("name", convo.get("title", "Untitled"))
+        title = convo.get("name") or convo.get("title") or "Untitled"
         created_at = convo.get("created_at", convo.get("created"))
 
         # Extract messages
