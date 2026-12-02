@@ -24,7 +24,9 @@ from .enricher import (
     enrich_facebook_items, enrich_linkedin_items,
     APIFY_API_KEY, X_BEARER_TOKEN,
 )
-from .vector_store import add_items_to_vector_store, semantic_search, init_vector_store
+from .vector_store import (
+    add_items_to_vector_store, clear_vector_store, get_collection, init_vector_store, semantic_search,
+)
 from .categorizer import categorize_items
 from . import ollama_client
 
@@ -103,6 +105,23 @@ def _background_categorize():
             _categorizing_state["running"] = False
 
 
+def _index_if_empty():
+    """Build the semantic index in the background when it is empty but items
+    exist, e.g. after switching the embedding model."""
+    try:
+        if get_collection().count() > 0:
+            return
+    except Exception as e:
+        logger.warning(f"[indexing] Could not read vector store: {e}")
+        return
+    conn = get_db()
+    db_items = [dict(r) for r in conn.execute("SELECT * FROM items").fetchall()]
+    conn.close()
+    if db_items:
+        logger.info(f"[indexing] Semantic index is empty, indexing {len(db_items)} items")
+        threading.Thread(target=_background_index, args=(db_items, "all"), daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
@@ -121,6 +140,7 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("[ollama] Ollama not detected — using default embeddings. Install Ollama for better search & chat.")
         init_vector_store(use_ollama=False)
+    _index_if_empty()
     import_watch.start(_import_sources)
     yield
 
@@ -861,6 +881,7 @@ def list_items(
         "date_desc": "created_at IS NULL, COALESCE(created_at, imported_at) DESC",
         "date_asc": "created_at IS NULL, COALESCE(created_at, imported_at) ASC",
         "imported_desc": "imported_at DESC",
+        "random": "RANDOM()",
     }
     order_by = sort_map.get(sort, sort_map["date_desc"])
 
@@ -1202,10 +1223,7 @@ def delete_all_items():
 
     # Clear vector store
     try:
-        from .vector_store import get_collection
-        import chromadb
-        client = chromadb.PersistentClient(path=str(__import__('pathlib').Path(__file__).parent.parent / "data" / "chroma"))
-        client.delete_collection("items")
+        clear_vector_store()
         logger.info("[delete] All items and vector store cleared")
     except Exception as e:
         logger.warning(f"[delete] Could not clear vector store: {e}")

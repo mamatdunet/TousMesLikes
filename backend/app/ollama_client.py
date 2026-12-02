@@ -2,12 +2,21 @@
 
 import json
 import logging
+import os
+from pathlib import Path
+
 import ollama as _ollama
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).parent.parent / ".env")
 
 logger = logging.getLogger("tousmeslikes")
 
-EMBED_MODEL = "nomic-embed-text"
-CHAT_MODEL = "mistral"
+# Defaults fit well under 10 GB of RAM. Mistral answered more faithfully than
+# qwen2.5:7b in tests on French questions. Changing the embedding
+# model rebuilds the semantic index at the next startup.
+EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "bge-m3")
+CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", "mistral")
 # Same context size for every chat call: a different num_ctx makes Ollama
 # reload the model. The default (2048) silently truncates a 15-item context.
 CHAT_OPTIONS = {"num_ctx": 8192}
@@ -45,21 +54,31 @@ def get_embeddings(texts: list[str], model: str = EMBED_MODEL) -> list[list[floa
     return list(response.embeddings)
 
 
-def chat(query: str, context: str, system_prompt: str | None = None, model: str = CHAT_MODEL) -> str:
+def chat(query: str, context: str, system_prompt: str | None = None, model: str | None = None) -> str:
     """Chat with RAG context."""
+    model = model or CHAT_MODEL
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
 
     messages.append({
         "role": "user",
-        "content": f"""Voici du contexte issu de mes likes, bookmarks et tweets :
+        # Small models follow rules best when they sit right next to the
+        # question, after the context.
+        "content": f"""Voici des contenus issus de mes likes, bookmarks et posts :
 
 ---
 {context}
 ---
 
-Ma question : {query}"""
+Ma question : {query}
+
+Consignes pour ta réponse :
+- Utilise uniquement les contenus ci-dessus. N'ajoute aucun lieu, nom, fait ou conseil qui n'y figure pas, même s'il te semble évident.
+- Ignore les contenus sans rapport avec la question.
+- Pour chaque contenu utile, écris une puce qui dit ce qu'il montre et pourquoi il répond à la question, suivie de son numéro entre crochets, par exemple [3].
+- Si plusieurs contenus parlent de la même chose, regroupe-les dans une puce avec tous leurs numéros, par exemple [1][4].
+- Commence par une phrase d'introduction courte, sans conclusion générale."""
     })
 
     response = _ollama.chat(model=model, messages=messages, options=CHAT_OPTIONS)
@@ -74,14 +93,14 @@ Réponds uniquement en JSON : {"subject": [...], "keywords": [...], "topic": "..
 - topic : une courte phrase descriptive du sujet, en français et en anglais."""
 
 
-def rewrite_query(query: str, model: str = CHAT_MODEL) -> dict:
+def rewrite_query(query: str, model: str | None = None) -> dict:
     """Turn a conversational question into search keywords and a topic phrase.
 
     Returns {"subject": [...], "keywords": [...], "topic": str}; raises on
     LLM or parse failure.
     """
     response = _ollama.chat(
-        model=model,
+        model=model or CHAT_MODEL,
         messages=[
             {"role": "system", "content": QUERY_REWRITE_PROMPT},
             {"role": "user", "content": query},

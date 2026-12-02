@@ -4,6 +4,7 @@ import SearchBar from './components/SearchBar';
 import Dashboard from './components/Dashboard';
 import ItemList from './components/ItemList';
 import AiAnswer from './components/AiAnswer';
+import AiThinking from './components/AiThinking';
 import IndexingBanner from './components/IndexingBanner';
 import ChatPanel from './components/ChatPanel';
 import OllamaStatus from './components/OllamaStatus';
@@ -27,6 +28,7 @@ function App() {
   const [availableMonths, setAvailableMonths] = useState([]);
   const [loading, setLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState(null);
+  const [aiPending, setAiPending] = useState(false);
   const [allTopics, setAllTopics] = useState([]);
   const [topicSearch, setTopicSearch] = useState('');
   const [showTopicDropdown, setShowTopicDropdown] = useState(false);
@@ -121,6 +123,7 @@ function App() {
     setHasMore(false);
     setTab('browse');
     setLoading(true);
+    setAiPending(true);
     try {
       // Use RAG chat endpoint — combines FTS + semantic + LLM
       const [chatData, ftsData] = await Promise.all([
@@ -143,6 +146,7 @@ function App() {
       console.error('AI search failed:', e);
     } finally {
       setLoading(false);
+      setAiPending(false);
     }
   };
 
@@ -541,7 +545,9 @@ function App() {
             {/* AI Answer banner */}
             {aiAnswer && <AiAnswer answer={aiAnswer} onClose={() => setAiAnswer(null)} />}
 
-            {loading ? (
+            {aiPending ? (
+              <AiThinking />
+            ) : loading ? (
               <div className="text-center py-12 text-gray-400">Chargement...</div>
             ) : (
               <>
