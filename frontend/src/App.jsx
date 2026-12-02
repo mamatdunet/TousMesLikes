@@ -125,13 +125,20 @@ function App() {
       // Use RAG chat endpoint — combines FTS + semantic + LLM
       const [chatData, ftsData] = await Promise.all([
         ragChat(q).catch(() => null),
-        searchItems(q, { platform }),
+        searchItems(q, { platform }).catch(() => ({ items: [], total: 0 })),
       ]);
       if (chatData?.answer) {
         setAiAnswer({ text: chatData.answer, sources: chatData.sources || [] });
       }
-      setItems(ftsData.items);
-      setTotal(ftsData.total);
+      // A keyword search on the whole question mostly matches its filler
+      // words, so show the items the AI retrieved when there are any.
+      if (chatData?.sources?.length) {
+        setItems(chatData.sources);
+        setTotal(chatData.sources.length);
+      } else {
+        setItems(ftsData.items);
+        setTotal(ftsData.total);
+      }
     } catch (e) {
       console.error('AI search failed:', e);
     } finally {

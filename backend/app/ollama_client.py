@@ -1,5 +1,6 @@
 """Ollama integration — embeddings and chat with local LLM."""
 
+import json
 import logging
 import ollama as _ollama
 
@@ -7,6 +8,9 @@ logger = logging.getLogger("tousmeslikes")
 
 EMBED_MODEL = "nomic-embed-text"
 CHAT_MODEL = "mistral"
+# Same context size for every chat call: a different num_ctx makes Ollama
+# reload the model. The default (2048) silently truncates a 15-item context.
+CHAT_OPTIONS = {"num_ctx": 8192}
 
 
 def is_ollama_available() -> bool:
@@ -58,8 +62,46 @@ def chat(query: str, context: str, system_prompt: str | None = None, model: str 
 Ma question : {query}"""
     })
 
-    response = _ollama.chat(model=model, messages=messages)
+    response = _ollama.chat(model=model, messages=messages, options=CHAT_OPTIONS)
     return response.message.content
+
+
+QUERY_REWRITE_PROMPT = """Tu transformes une question posée sur une collection de likes, bookmarks et posts sauvegardés en termes de recherche.
+Ignore la formulation ("j'ai une proche qui", "est-ce que", "d'après mes likes"...) et ne garde que le SUJET recherché.
+Réponds uniquement en JSON : {"subject": [...], "keywords": [...], "topic": "..."}
+- subject : 1 à 4 mots qui désignent le sujet lui-même, avec sa traduction en anglais (ex. pour le Japon : "Japon", "Japan", "japonais", "Japanese").
+- keywords : 8 à 20 mots-clés courts (1 ou 2 mots) très liés au sujet qui apparaîtraient littéralement dans les contenus pertinents : noms propres (villes, lieux, personnes, œuvres), synonymes. Pas de mots génériques comme "attractions", "sites", "tourisme".
+- topic : une courte phrase descriptive du sujet, en français et en anglais."""
+
+
+def rewrite_query(query: str, model: str = CHAT_MODEL) -> dict:
+    """Turn a conversational question into search keywords and a topic phrase.
+
+    Returns {"subject": [...], "keywords": [...], "topic": str}; raises on
+    LLM or parse failure.
+    """
+    response = _ollama.chat(
+        model=model,
+        messages=[
+            {"role": "system", "content": QUERY_REWRITE_PROMPT},
+            {"role": "user", "content": query},
+        ],
+        format="json",
+        options={**CHAT_OPTIONS, "temperature": 0},
+    )
+    data = json.loads(response.message.content)
+
+    def terms(key, limit):
+        values = data.get(key) or []
+        if isinstance(values, str):
+            values = [values]
+        return [str(v).strip() for v in values if str(v).strip()][:limit]
+
+    return {
+        "subject": terms("subject", 6),
+        "keywords": terms("keywords", 20),
+        "topic": str(data.get("topic", "")).strip(),
+    }
 
 
 RAG_SYSTEM_PROMPT = """Tu es un assistant personnel qui m'aide à retrouver et comprendre les contenus que j'ai likés, bookmarkés ou tweetés sur les réseaux sociaux.
